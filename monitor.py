@@ -1,14 +1,16 @@
-"""Monitor crypto: alerte Telegram pentru monede care cresc rapid. Rulează o dată la 5 minute (GitHub Actions)."""
-import os, json, time, requests
+"""Monitor crypto: alerte Telegram (creșteri rapide) + RADAR (semne dinainte) cu auto-verificare. Rulează la 5 minute."""
+import os, json, time, random, requests
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT = str(os.environ["TELEGRAM_CHAT_ID"])
 STATE_FILE = "state.json"
 API = f"https://api.telegram.org/bot{TOKEN}"
 DEFAULTS = {"t15": 10.0, "t1h": 20.0, "t24": 80.0, "vol": 2.0, "minvol": 300_000.0,
-            "cooldown": 7200, "paused": False}
+            "cooldown": 7200, "paused": False,
+            "radar": True, "rcnt": 30.0, "rvol": 15.0, "rprice": 3.0, "rminvol": 500_000.0}
 STABLES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "EUR", "AEUR", "USDE", "XUSD", "BUSD", "PYUSD"}
 LEVERAGED = ("UP", "DOWN", "BULL", "BEAR")
+DAY = 86400
 
 
 def load_state():
@@ -20,7 +22,9 @@ def load_state():
     s.setdefault("cfg", {})
     for k, v in DEFAULTS.items():
         s["cfg"].setdefault(k, v)
-    s.setdefault("snap", {}); s.setdefault("last", {}); s.setdefault("offset", 0)
+    for k, v in (("snap", {}), ("last", {}), ("last_r", {}), ("offset", 0),
+                 ("track", []), ("done", []), ("ctrl_ts", 0), ("known", []), ("newlog", [])):
+        s.setdefault(k, v)
     return s
 
 
@@ -48,7 +52,8 @@ def fetch_binance():
         base = sym[:-4]
         if base in STABLES or base.endswith(LEVERAGED):
             continue
-        out[base] = (float(t["lastPrice"]), float(t["quoteVolume"]), float(t["priceChangePercent"]))
+        out[base] = (float(t["lastPrice"]), float(t["quoteVolume"]),
+                     float(t["priceChangePercent"]), int(t.get("count", 0)))
     return out, "Binance"
 
 
@@ -64,7 +69,7 @@ def fetch_coingecko():
             if b in STABLES or not c.get("current_price"):
                 continue
             out.setdefault(b, (float(c["current_price"]), float(c.get("total_volume") or 0),
-                               float(c.get("price_change_percentage_24h") or 0)))
+                               float(c.get("price_change_percentage_24h") or 0), 0))
     return out, "CoinGecko"
 
 
@@ -80,11 +85,27 @@ def fetch():
 def ref(hist, now, minutes):
     """Snapshot-ul cel mai apropiat de `minutes` în urmă (toleranță ±40%)."""
     best, bd = None, None
-    for ts, p, qv in hist:
-        d = abs((now - ts) / 60 - minutes)
+    for h in hist:
+        d = abs((now - h[0]) / 60 - minutes)
         if d <= minutes * 0.4 and (bd is None or d < bd):
-            best, bd = (ts, p, qv), d
+            best, bd = h, d
     return best
+
+
+def stats_text(s):
+    lines = []
+    for g, name in (("radar", "RADAR volum"), ("radar_t", "RADAR tranzacții"),
+                    ("new", "MONEDE NOI"), ("ctrl", "CONTROL (monede la întâmplare)")):
+        d = sorted(x[1] for x in s["done"] if x[0] == g)
+        n = len(d)
+        if n == 0:
+            lines.append(f"{name}: încă nicio măsurătoare terminată (fiecare durează 24h).")
+            continue
+        p = lambda t: 100 * sum(v >= t for v in d) / n
+        lines.append(f"{name}: {n} cazuri\n  au urcat cel puțin +10% (vârf în 24h): {p(10):.0f}%\n"
+                     f"  cel puțin +30%: {p(30):.0f}%\n  cel puțin +80%: {p(80):.0f}%\n  creșterea mediană la vârf: {d[n//2]:+.1f}%")
+    lines.append("Radarul merită doar dacă ARATĂ clar mai bine decât CONTROLUL și are cel puțin 30-50 de cazuri.")
+    return "\n".join(lines)
 
 
 def commands(s):
@@ -98,7 +119,7 @@ def commands(s):
         m = u.get("message") or {}
         if str((m.get("chat") or {}).get("id")) != CHAT:
             continue
-        if time.time() - m.get("date", 0) > 1800:      # ignoră comenzi vechi
+        if time.time() - m.get("date", 0) > 1800:
             continue
         parts = (m.get("text") or "").strip().split()
         if not parts:
@@ -106,19 +127,35 @@ def commands(s):
         cmd = parts[0].split("@")[0].lower()
         if cmd in ("/start", "/help"):
             send("Comenzi:\n/status - setările curente\n/top - cele mai mari creșteri pe 1h\n"
-                 "/pause și /resume - oprește sau pornește alertele\n"
+                 "/stats - cât de bun e radarul (față de monede alese la întâmplare)\n"
+                 "/pause și /resume - oprește sau pornește alertele\n/radar on sau /radar off\n"
                  "/set 15m 10 - prag creștere 15 min (%)\n/set 1h 20 - prag creștere 1h (%)\n/set 24h 80 - prag creștere 24h (%)\n"
-                 "/set vol 2 - creștere minimă a volumului 24h în 15 min (%)\n"
-                 "/set minvol 1000000 - volum minim 24h (USDT)\n/set cooldown 120 - minute între alerte pe aceeași monedă\n"
-                 "Comenzile sunt citite la fiecare ~5 minute.")
+                 "/set vol 2 - creștere minimă volum 24h în 15 min (%)\n/set minvol 300000 - volum minim 24h (USDT)\n"
+                 "/set cooldown 120 - minute între alerte pe aceeași monedă\n"
+                 "/new - ultimele monede noi apărute pe Binance\n/set rvol 15 - radar: creștere volum în 2h (%)\n/set rcnt 30 - radar: creștere tranzacții în 2h (%)\n/set rprice 3 - radar: preț maxim mișcat în 2h (%)\n"
+                 "/set rminvol 500000 - radar: volum minim 24h\nComenzile sunt citite la fiecare ~5 minute.")
         elif cmd == "/status":
             send(f"{'PAUZĂ' if c['paused'] else 'ACTIV'}\nPrag 15 min: +{c['t15']}%\nPrag 1h: +{c['t1h']}%\nPrag 24h: +{c['t24']}%\n"
                  f"Creștere volum: +{c['vol']}%\nVolum minim 24h: {c['minvol']:,.0f} USDT\n"
-                 f"Pauză între alerte: {c['cooldown']//60} min\nMonede urmărite: {len(s['snap'])}")
+                 f"Pauză între alerte: {c['cooldown']//60} min\n"
+                 f"Radar: {'pornit' if c['radar'] else 'oprit'} (volum +{c['rvol']}% în 2h, preț sub ±{c['rprice']}%, volum minim {c['rminvol']:,.0f})\n"
+                 f"Monede urmărite: {len(s['snap'])} | monede noi găsite: {len(s['newlog'])} | măsurători în curs: {len(s['track'])} | terminate: {len(s['done'])}")
         elif cmd == "/pause":
             c["paused"] = True; send("Alertele sunt oprite. /resume pentru repornire.")
         elif cmd == "/resume":
             c["paused"] = False; send("Alertele sunt pornite.")
+        elif cmd == "/radar" and len(parts) == 2 and parts[1].lower() in ("on", "off"):
+            c["radar"] = parts[1].lower() == "on"; send(f"Radar {'pornit' if c['radar'] else 'oprit'}.")
+        elif cmd == "/new":
+            rows = []
+            for ts, sym, p0 in s["newlog"][-10:][::-1]:
+                h = s["snap"].get(sym)
+                now_p = h[-1][1] if h else None
+                ch = "" if not now_p or not p0 else f" ({(now_p / p0 - 1) * 100:+.0f}% de la apariție)"
+                rows.append(f"{sym}: apărută acum {(time.time() - ts) / 3600:.1f}h{ch}")
+            send("Ultimele monede noi:\n" + "\n".join(rows) if rows else "Nicio monedă nouă găsită încă.")
+        elif cmd == "/stats":
+            send(stats_text(s))
         elif cmd == "/top":
             rows = []
             now = time.time()
@@ -130,7 +167,8 @@ def commands(s):
             send("Top 1h:\n" + "\n".join(f"{x:+.1f}%  {n}" for x, n in rows[:10]) if rows else
                  "Încă nu am destule date (sunt necesare ~1h de la pornire).")
         elif cmd == "/set" and len(parts) == 3:
-            key = {"15m": "t15", "1h": "t1h", "24h": "t24", "vol": "vol", "minvol": "minvol", "cooldown": "cooldown"}.get(parts[1].lower())
+            key = {"15m": "t15", "1h": "t1h", "24h": "t24", "vol": "vol", "minvol": "minvol", "cooldown": "cooldown",
+                   "rvol": "rvol", "rcnt": "rcnt", "rprice": "rprice", "rminvol": "rminvol"}.get(parts[1].lower())
             try:
                 val = float(parts[2])
                 if key is None or val < 0:
@@ -138,13 +176,13 @@ def commands(s):
                 c[key] = val * 60 if key == "cooldown" else val
                 send(f"Setat {parts[1]} = {parts[2]}")
             except ValueError:
-                send("Format: /set 15m 4  (chei: 15m, 1h, 24h, vol, minvol, cooldown)")
+                send("Format: /set 15m 10  (chei: 15m, 1h, 24h, vol, minvol, cooldown, rvol, rcnt, rprice, rminvol)")
 
 
 def scan(s, data, source):
     now, c = time.time(), s["cfg"]
     alerts = []
-    for sym, (price, qv, ch24) in data.items():
+    for sym, (price, qv, ch24, cnt) in data.items():
         hist = s["snap"].get(sym, [])
         a15, a60 = ref(hist, now, 15), ref(hist, now, 60)
         c15 = (price / a15[1] - 1) * 100 if a15 and a15[1] > 0 else None
@@ -157,7 +195,7 @@ def scan(s, data, source):
                 and now - s["last"].get(sym, 0) >= c["cooldown"]):
             alerts.append((c15 if c15 is not None else 0, sym, price, c15, c1h, ch24, volg, qv))
             s["last"][sym] = now
-        hist.append([now, price, qv])
+        hist.append([now, price, qv, cnt])
         s["snap"][sym] = [h for h in hist if now - h[0] <= 9000]
     for k in [k for k in s["snap"] if k not in data]:
         del s["snap"][k]
@@ -171,13 +209,87 @@ def scan(s, data, source):
     return len(alerts)
 
 
+def radar(s, data):
+    """Semn: volumul crește mult în ultimele ~2h, dar prețul abia s-a mișcat și moneda nu a explodat deja."""
+    now, c = time.time(), s["cfg"]
+    # 1) actualizează măsurătorile în curs și închide-le după 24h
+    still = []
+    for t in s["track"]:
+        d = data.get(t["sym"])
+        if d:
+            t["mx"] = max(t["mx"], d[0]); t["last"] = d[0]
+        if now - t["ts"] >= DAY:
+            s["done"].append([t["g"], (t["mx"] / t["p0"] - 1) * 100, (t["last"] / t["p0"] - 1) * 100])
+        else:
+            still.append(t)
+    s["track"] = still
+    s["done"] = s["done"][-3000:]
+    if not c["radar"]:
+        return 0
+    ok = lambda ch24, qv: -5 <= ch24 <= 15 and qv >= c["rminvol"]
+    found = []
+    for sym, (price, qv, ch24, cnt) in data.items():
+        a = ref(s["snap"].get(sym, []), now, 120)
+        if not a or a[2] <= 0 or a[1] <= 0 or not ok(ch24, qv):
+            continue
+        volg = (qv / a[2] - 1) * 100
+        pchg = (price / a[1] - 1) * 100
+        cntg = (cnt / a[3] - 1) * 100 if len(a) > 3 and a[3] > 0 and cnt > 0 else None
+        grp = "radar" if volg >= c["rvol"] else ("radar_t" if cntg is not None and cntg >= c["rcnt"] else None)
+        if grp and abs(pchg) <= c["rprice"] and now - s["last_r"].get(sym, 0) >= 12 * 3600:
+            found.append((volg, sym, price, pchg, ch24, qv, cntg))
+            s["last_r"][sym] = now
+            s["track"].append({"sym": sym, "ts": now, "p0": price, "mx": price, "last": price, "g": grp})
+    # 2) grup de control (30 de monede la întâmplare), la fiecare 12h, care trec doar filtrele de bază
+    if now - s["ctrl_ts"] >= 12 * 3600:
+        pool = [k for k, v in data.items() if ok(v[2], v[1]) and k not in {t["sym"] for t in s["track"]}]
+        for sym in random.sample(pool, min(30, len(pool))):
+            p = data[sym][0]
+            s["track"].append({"sym": sym, "ts": now, "p0": p, "mx": p, "last": p, "g": "ctrl"})
+        s["ctrl_ts"] = now
+    if not c["paused"]:
+        for volg, sym, price, pchg, ch24, qv, cntg in sorted(found, reverse=True)[:5]:
+            send(f"👀 RADAR: {sym}  {price:g} USDT\nVolum 24h: {qv/1e6:.2f}M USDT, în creștere cu {volg:.0f}% în ultimele ~2h\n"
+                 f"Prețul s-a mișcat doar {pchg:+.1f}% în 2h (24h: {ch24:+.1f}%)" +
+                 ("" if cntg is None else f"\nNumărul de tranzacții: {cntg:+.0f}% în 2h") +
+                 f"\nNu e o promisiune: e doar un semn de interes neobișnuit. Rezultatul se măsoară automat în 24h (/stats).\n"
+                 f"https://www.binance.com/en/trade/{sym}_USDT")
+    return len(found)
+
+
+def new_listings(s, data, source):
+    """Monede apărute pe Binance de la ultima verificare (doar cu date Binance)."""
+    if source != "Binance":
+        return 0
+    now, known = time.time(), set(s["known"])
+    if not known:                       # prima rulare: doar memorăm ce există deja
+        s["known"] = sorted(data)
+        return 0
+    new = [k for k in data if k not in known]
+    s["known"] = sorted(known | set(data))
+    if not new or len(new) > 15:        # prea multe deodată = probabil defecțiune de date
+        return 0
+    for sym in new:
+        price, qv, ch24, cnt = data[sym]
+        s["newlog"].append([now, sym, price])
+        s["track"].append({"sym": sym, "ts": now, "p0": price, "mx": price, "last": price, "g": "new"})
+        if not s["cfg"]["paused"]:
+            send(f"🆕 MONEDĂ NOUĂ pe Binance: {sym}  {price:g} USDT\nVolum 24h: {qv/1e6:.2f}M USDT | tranzacții: {cnt}\n"
+                 f"Primele ore sunt foarte nesigure: prețul poate urca sau cădea brusc, iar mulți pierd bani aici.\n"
+                 f"Rezultatul se măsoară automat în 24h (/stats).\nhttps://www.binance.com/en/trade/{sym}_USDT")
+    s["newlog"] = s["newlog"][-200:]
+    return len(new)
+
+
 def main():
     s = load_state()
     commands(s)
     data, source = fetch()
     if data:
         n = scan(s, data, source)
-        print(f"{source}: {len(data)} monede, {n} alerte")
+        r = radar(s, data)
+        nw = new_listings(s, data, source)
+        print(f"{source}: {len(data)} monede, {n} alerte, {r} semnale radar, {nw} monede noi, {len(s['track'])} măsurători în curs")
     else:
         print("Nu am putut prelua datele.")
     save_state(s)
