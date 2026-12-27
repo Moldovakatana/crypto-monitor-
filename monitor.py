@@ -5,7 +5,7 @@ TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT = str(os.environ["TELEGRAM_CHAT_ID"])
 STATE_FILE = "state.json"
 API = f"https://api.telegram.org/bot{TOKEN}"
-DEFAULTS = {"t15": 10.0, "t1h": 20.0, "t24": 80.0, "vol": 2.0, "minvol": 300_000.0,
+DEFAULTS = {"t15": 30.0, "t1h": 50.0, "t4h": 80.0, "t24": 100.0, "vol": 2.0, "minvol": 300_000.0,
             "cooldown": 7200, "paused": False,
             "pacct": 100.0, "psize": 5.0, "pstep": 95.0, "ptp": 25.0, "pconf": 10.0, "psl": 30.0, "prisk": 2.0,
             "t7": 100.0, "wcool": 172800,
@@ -134,13 +134,13 @@ def commands(s):
             send("Comenzi:\n/status - setările curente\n/top - cele mai mari creșteri pe 1h\n"
                  "/stats - cât de bun e radarul (față de monede alese la întâmplare)\n"
                  "/pause și /resume - oprește sau pornește alertele\n/radar on sau /radar off\n"
-                 "/set 15m 10 - prag creștere 15 min (%)\n/set 1h 20 - prag creștere 1h (%)\n/set 24h 80 - prag creștere 24h (%)\n/set 7d 100 - prag creștere 7 zile (%)\n/set wcool 48 - ore între alerte pe 7 zile pentru aceeași monedă\n"
+                 "/set 15m 30 - prag creștere 15 min (%)\n/set 1h 50 - prag creștere 1h (%)\n/set 4h 80 - prag creștere 4h (%)\n/set 24h 100 - prag creștere 24h (%)\n/set 7d 100 - prag creștere 7 zile (%)\n/set wcool 48 - ore între alerte pe 7 zile pentru aceeași monedă\n"
                  "/set vol 2 - creștere minimă volum 24h în 15 min (%)\n/set minvol 300000 - volum minim 24h (USDT)\n"
                  "/set cooldown 120 - minute între alerte pe aceeași monedă\n"
                  "/paper - simulare pe hârtie: ce ai fi câștigat/pierdut vânzând monedele cu +80%\n/new - ultimele monede noi apărute pe Binance\n/set ptp 25 (câștig țintă %), psl 30 (stop %), pconf 10 (confirmare %), pstep 95, psize 5, pacct 100, prisk 2\n/set rvol 15 - radar: creștere volum în 2h (%)\n/set rcnt 30 - radar: creștere tranzacții în 2h (%)\n/set rprice 3 - radar: preț maxim mișcat în 2h (%)\n"
                  "/set rminvol 500000 - radar: volum minim 24h\nComenzile sunt citite la fiecare ~5 minute.")
         elif cmd == "/status":
-            send(f"{'PAUZĂ' if c['paused'] else 'ACTIV'}\nPrag 15 min: +{c['t15']}%\nPrag 1h: +{c['t1h']}%\nPrag 24h: +{c['t24']}%\nPrag 7 zile: +{c['t7']}%\n"
+            send(f"{'PAUZĂ' if c['paused'] else 'ACTIV'}\nPrag 15 min: +{c['t15']}%\nPrag 1h: +{c['t1h']}%\nPrag 4h: +{c['t4h']}%\nPrag 24h: +{c['t24']}%\nPrag 7 zile: +{c['t7']}%\n"
                  f"Creștere volum: +{c['vol']}%\nVolum minim 24h: {c['minvol']:,.0f} USDT\n"
                  f"Pauză între alerte: {c['cooldown']//60} min\n"
                  f"Radar: {'pornit' if c['radar'] else 'oprit'} (volum +{c['rvol']}% în 2h, preț sub ±{c['rprice']}%, volum minim {c['rminvol']:,.0f})\n"
@@ -174,7 +174,7 @@ def commands(s):
             send("Top 1h:\n" + "\n".join(f"{x:+.1f}%  {n}" for x, n in rows[:10]) if rows else
                  "Încă nu am destule date (sunt necesare ~1h de la pornire).")
         elif cmd == "/set" and len(parts) == 3:
-            key = {"15m": "t15", "1h": "t1h", "24h": "t24", "7d": "t7", "wcool": "wcool", "vol": "vol", "minvol": "minvol", "cooldown": "cooldown",
+            key = {"15m": "t15", "1h": "t1h", "4h": "t4h", "24h": "t24", "7d": "t7", "wcool": "wcool", "vol": "vol", "minvol": "minvol", "cooldown": "cooldown",
                    "rvol": "rvol", "rcnt": "rcnt", "pacct": "pacct", "psize": "psize", "pstep": "pstep", "ptp": "ptp", "pconf": "pconf", "psl": "psl", "prisk": "prisk", "rprice": "rprice", "rminvol": "rminvol"}.get(parts[1].lower())
             try:
                 val = float(parts[2])
@@ -183,7 +183,7 @@ def commands(s):
                 c[key] = val * 60 if key == "cooldown" else val * 3600 if key == "wcool" else val
                 send(f"Setat {parts[1]} = {parts[2]}")
             except ValueError:
-                send("Format: /set 15m 10  (chei: 15m, 1h, 24h, 7d, wcool, vol, minvol, cooldown, rvol, rcnt, rprice, rminvol)")
+                send("Format: /set 15m 10  (chei: 15m, 1h, 4h, 24h, 7d, wcool, vol, minvol, cooldown, rvol, rcnt, rprice, rminvol)")
 
 
 def scan(s, data, source):
@@ -191,30 +191,32 @@ def scan(s, data, source):
     alerts = []
     for sym, (price, qv, ch24, cnt) in data.items():
         hist = s["snap"].get(sym, [])
-        a15, a60 = ref(hist, now, 15, 1.0), ref(hist, now, 60)
+        a15, a60, a240 = ref(hist, now, 15, 1.0), ref(hist, now, 60), ref(hist, now, 240)
         c15 = (price / a15[1] - 1) * 100 if a15 and a15[1] > 0 else None
         c1h = (price / a60[1] - 1) * 100 if a60 and a60[1] > 0 else None
-        base = a15 or a60
+        c4h = (price / a240[1] - 1) * 100 if a240 and a240[1] > 0 else None
+        base = a15 or a60 or a240
         volg = (qv / base[2] - 1) * 100 if base and base[2] > 0 else None
-        hit = (c15 is not None and c15 >= c["t15"]) or (c1h is not None and c1h >= c["t1h"])
+        hit = ((c15 is not None and c15 >= c["t15"]) or (c1h is not None and c1h >= c["t1h"])
+               or (c4h is not None and c4h >= c["t4h"]))
         hit24 = ch24 >= c["t24"]
         if (((hit and volg is not None and volg >= c["vol"]) or hit24) and qv >= c["minvol"]
                 and now - s["last"].get(sym, 0) >= c["cooldown"]):
-            alerts.append((c15 if c15 is not None else 0, sym, price, c15, c1h, ch24, volg, qv))
+            alerts.append((max(x for x in (c15, c1h, c4h, 0) if x is not None), sym, price, c15, c1h, c4h, ch24, volg, qv))
             s["last"][sym] = now
         if hit24 and qv >= c["minvol"] and now - s["last_p"].get(sym, 0) >= 3 * DAY:
             paper_new(s, sym, price, now)
             s["last_p"][sym] = now
         if not hist or now - hist[-1][0] >= 120:         # nu salva două puncte la mai puțin de 2 minute
             hist.append([now, price, qv, cnt])
-        s["snap"][sym] = [h for h in hist if now - h[0] <= 12000]
+        s["snap"][sym] = [h for h in hist if now - h[0] <= 18000]
     for k in [k for k in s["snap"] if k not in data]:
         del s["snap"][k]
     if not c["paused"]:
-        for _, sym, price, c15, c1h, ch24, volg, qv in sorted(alerts, reverse=True)[:8]:
+        for _, sym, price, c15, c1h, c4h, ch24, volg, qv in sorted(alerts, reverse=True)[:8]:
             f = lambda v: "n/a" if v is None else f"{v:+.1f}%"
-            send(f"🚀 {sym}  {price:g} USDT\n15 min: {f(c15)} | 1h: {f(c1h)} | 24h: {ch24:+.1f}%\n"
-                 f"Volum 24h: {qv/1e6:.2f}M USDT" + ("" if volg is None else f" (în creștere cu {volg:.1f}% în 15 min)") + "\n"
+            send(f"🚀 {sym}  {price:g} USDT\n15 min: {f(c15)} | 1h: {f(c1h)} | 4h: {f(c4h)} | 24h: {ch24:+.1f}%\n"
+                 f"Volum 24h: {qv/1e6:.2f}M USDT" + ("" if volg is None else f" (în creștere cu {volg:.1f}% față de ultima verificare)") + "\n"
                  f"Atenție: mișcarea a avut deja loc, verifică înainte să intri.\n"
                  f"https://www.binance.com/en/trade/{sym}_USDT   [{source}]")
     return len(alerts)
