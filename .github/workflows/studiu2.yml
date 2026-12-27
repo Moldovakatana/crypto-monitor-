@@ -1,0 +1,30 @@
+name: studiu-2
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Câte zile în urmă să analizez"
+        default: "365"
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests numpy pandas
+      - name: Rulează studiul 2
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STUDY_DAYS: ${{ inputs.days }}
+        run: python history_study2.py
+      - name: Salvează rezultatele
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rezultate-studiu-2
+          path: studiu2_raport.md
