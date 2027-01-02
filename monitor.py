@@ -8,8 +8,8 @@ API = f"https://api.telegram.org/bot{TOKEN}"
 DEFAULTS = {"t15": 30.0, "t1h": 50.0, "t4h": 80.0, "t24": 100.0, "vol": 2.0, "minvol": 300_000.0,
             "cooldown": 7200, "paused": False,
             "pacct": 100.0, "psize": 5.0, "pstep": 95.0, "ptp": 25.0, "pconf": 10.0, "psl": 30.0, "prisk": 2.0,
-            "t7": 100.0, "wcool": 172800,
-            "radar": True, "rcnt": 30.0, "rvol": 15.0, "rprice": 3.0, "rminvol": 500_000.0}
+            "t7": 100.0, "wcool": 172800, "report": False, "w7on": False, "paperon": False,
+            "radar": True, "rmax": 3, "rcnt": 30.0, "rvol": 15.0, "rprice": 3.0, "rminvol": 500_000.0}
 STABLES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "EUR", "AEUR", "USDE", "XUSD", "BUSD", "PYUSD"}
 LEVERAGED = ("UP", "DOWN", "BULL", "BEAR")
 DAY = 86400
@@ -28,7 +28,7 @@ def load_state():
         s["cfg"].setdefault(k, v)
     for k, v in (("snap", {}), ("last", {}), ("last_r", {}), ("offset", 0),
                  ("track", []), ("done", []), ("ctrl_ts", 0), ("known", []), ("newlog", []), ("paper", []), ("paper_done", []), ("last_p", {}),
-                 ("runs", []), ("cnt", {}), ("hb_ts", 0), ("w7", {}), ("w7_ts", 0), ("last_w", {}), ("w7_err_ts", 0)):
+                 ("runs", []), ("cnt", {}), ("hb_ts", 0), ("w7", {}), ("w7_ts", 0), ("last_w", {}), ("w7_err_ts", 0), ("r_sent", [])):
         s.setdefault(k, v)
     return s
 
@@ -137,14 +137,14 @@ def commands(s):
                  "/set 15m 30 - prag creștere 15 min (%)\n/set 1h 50 - prag creștere 1h (%)\n/set 4h 80 - prag creștere 4h (%)\n/set 24h 100 - prag creștere 24h (%)\n/set 7d 100 - prag creștere 7 zile (%)\n/set wcool 48 - ore între alerte pe 7 zile pentru aceeași monedă\n"
                  "/set vol 2 - creștere minimă volum 24h în 15 min (%)\n/set minvol 300000 - volum minim 24h (USDT)\n"
                  "/set cooldown 120 - minute între alerte pe aceeași monedă\n"
-                 "/paper - simulare pe hârtie: ce ai fi câștigat/pierdut vânzând monedele cu +80%\n/new - ultimele monede noi apărute pe Binance\n/set ptp 25 (câștig țintă %), psl 30 (stop %), pconf 10 (confirmare %), pstep 95, psize 5, pacct 100, prisk 2\n/set rvol 15 - radar: creștere volum în 2h (%)\n/set rcnt 30 - radar: creștere tranzacții în 2h (%)\n/set rprice 3 - radar: preț maxim mișcat în 2h (%)\n"
+                 "/paper - rezultatele simulării pe hârtie (/paper on și /paper off pornesc sau opresc simularea)\n/report on sau /report off - raportul zilnic\n/weekly on sau /weekly off - alertele pe 7 zile\n/new - ultimele monede noi apărute pe Binance\n/set ptp 25 (câștig țintă %), psl 30 (stop %), pconf 10 (confirmare %), pstep 95, psize 5, pacct 100, prisk 2\n/set rvol 15 - radar: creștere volum în 2h (%)\n/set rcnt 30 - radar: creștere tranzacții în 2h (%)\n/set rmax 3 - radar: câte mesaje maxim pe oră (restul sunt măsurate fără mesaj)\n/set rprice 3 - radar: preț maxim mișcat în 2h (%)\n"
                  "/set rminvol 500000 - radar: volum minim 24h\nComenzile sunt citite la fiecare ~5 minute.")
         elif cmd == "/status":
             send(f"{'PAUZĂ' if c['paused'] else 'ACTIV'}\nPrag 15 min: +{c['t15']}%\nPrag 1h: +{c['t1h']}%\nPrag 4h: +{c['t4h']}%\nPrag 24h: +{c['t24']}%\nPrag 7 zile: +{c['t7']}%\n"
                  f"Creștere volum: +{c['vol']}%\nVolum minim 24h: {c['minvol']:,.0f} USDT\n"
                  f"Pauză între alerte: {c['cooldown']//60} min\n"
-                 f"Radar: {'pornit' if c['radar'] else 'oprit'} (volum +{c['rvol']}% în 2h, preț sub ±{c['rprice']}%, volum minim {c['rminvol']:,.0f})\n"
-                 f"{run_stats(s)}\nSimulări pe hârtie: {len(s['paper'])} în curs, {len(s['paper_done'])} terminate\nMonede urmărite: {len(s['snap'])} | monede noi găsite: {len(s['newlog'])} | măsurători în curs: {len(s['track'])} | terminate: {len(s['done'])}")
+                 f"Radar: {'pornit' if c['radar'] else 'oprit'} (max {c['rmax']:.0f} mesaje/oră; volum +{c['rvol']}% în 2h, preț sub ±{c['rprice']}%, volum minim {c['rminvol']:,.0f})\n"
+                 f"{run_stats(s)}\nRaport zilnic: {'pornit' if c['report'] else 'oprit'} | Alerte 7 zile: {'pornite' if c['w7on'] else 'oprite'} | Simulare pe hârtie: {'pornită' if c['paperon'] else 'oprită'}\nMonede urmărite: {len(s['snap'])} | monede noi găsite: {len(s['newlog'])} | măsurători în curs: {len(s['track'])} | terminate: {len(s['done'])}")
         elif cmd == "/pause":
             c["paused"] = True; send("Alertele sunt oprite. /resume pentru repornire.")
         elif cmd == "/resume":
@@ -159,6 +159,11 @@ def commands(s):
                 ch = "" if not now_p or not p0 else f" ({(now_p / p0 - 1) * 100:+.0f}% de la apariție)"
                 rows.append(f"{sym}: apărută acum {(time.time() - ts) / 3600:.1f}h{ch}")
             send("Ultimele monede noi:\n" + "\n".join(rows) if rows else "Nicio monedă nouă găsită încă.")
+        elif cmd in ("/report", "/weekly", "/paper") and len(parts) == 2 and parts[1].lower() in ("on", "off"):
+            key = {"/report": "report", "/weekly": "w7on", "/paper": "paperon"}[cmd]
+            name = {"/report": "Raportul zilnic", "/weekly": "Alertele pe 7 zile", "/paper": "Simularea pe hârtie"}[cmd]
+            c[key] = parts[1].lower() == "on"
+            send(f"{name}: {'pornit' if c[key] else 'oprit'}.")
         elif cmd == "/paper":
             send(paper_text(s))
         elif cmd == "/stats":
@@ -175,7 +180,7 @@ def commands(s):
                  "Încă nu am destule date (sunt necesare ~1h de la pornire).")
         elif cmd == "/set" and len(parts) == 3:
             key = {"15m": "t15", "1h": "t1h", "4h": "t4h", "24h": "t24", "7d": "t7", "wcool": "wcool", "vol": "vol", "minvol": "minvol", "cooldown": "cooldown",
-                   "rvol": "rvol", "rcnt": "rcnt", "pacct": "pacct", "psize": "psize", "pstep": "pstep", "ptp": "ptp", "pconf": "pconf", "psl": "psl", "prisk": "prisk", "rprice": "rprice", "rminvol": "rminvol"}.get(parts[1].lower())
+                   "rvol": "rvol", "rcnt": "rcnt", "rmax": "rmax", "pacct": "pacct", "psize": "psize", "pstep": "pstep", "ptp": "ptp", "pconf": "pconf", "psl": "psl", "prisk": "prisk", "rprice": "rprice", "rminvol": "rminvol"}.get(parts[1].lower())
             try:
                 val = float(parts[2])
                 if key is None or val < 0:
@@ -204,7 +209,7 @@ def scan(s, data, source):
                 and now - s["last"].get(sym, 0) >= c["cooldown"]):
             alerts.append((max(x for x in (c15, c1h, c4h, 0) if x is not None), sym, price, c15, c1h, c4h, ch24, volg, qv))
             s["last"][sym] = now
-        if hit24 and qv >= c["minvol"] and now - s["last_p"].get(sym, 0) >= 3 * DAY:
+        if c["paperon"] and hit24 and qv >= c["minvol"] and now - s["last_p"].get(sym, 0) >= 3 * DAY:
             paper_new(s, sym, price, now)
             s["last_p"][sym] = now
         if not hist or now - hist[-1][0] >= 120:         # nu salva două puncte la mai puțin de 2 minute
@@ -232,7 +237,7 @@ def radar(s, data):
         if d:
             t["mx"] = max(t["mx"], d[0]); t["last"] = d[0]
         if now - t["ts"] >= DAY:
-            s["done"].append([t["g"], (t["mx"] / t["p0"] - 1) * 100, (t["last"] / t["p0"] - 1) * 100])
+            s["done"].append([t["g"], (t["mx"] / t["p0"] - 1) * 100, (t["last"] / t["p0"] - 1) * 100, t.get("f")])
         else:
             still.append(t)
     s["track"] = still
@@ -252,7 +257,8 @@ def radar(s, data):
         if grp and abs(pchg) <= c["rprice"] and now - s["last_r"].get(sym, 0) >= 12 * 3600:
             found.append((volg, sym, price, pchg, ch24, qv, cntg))
             s["last_r"][sym] = now
-            s["track"].append({"sym": sym, "ts": now, "p0": price, "mx": price, "last": price, "g": grp})
+            s["track"].append({"sym": sym, "ts": now, "p0": price, "mx": price, "last": price, "g": grp,
+                               "f": {"vol": round(volg, 1), "trades": None if cntg is None else round(cntg, 1), "pr": round(pchg, 2), "d24": round(ch24, 1), "qv": round(qv)}})
     # 2) grup de control (30 de monede la întâmplare), la fiecare 12h, care trec doar filtrele de bază
     if now - s["ctrl_ts"] >= 12 * 3600:
         pool = [k for k, v in data.items() if ok(v[2], v[1]) and k not in {t["sym"] for t in s["track"]}]
@@ -260,13 +266,22 @@ def radar(s, data):
             p = data[sym][0]
             s["track"].append({"sym": sym, "ts": now, "p0": p, "mx": p, "last": p, "g": "ctrl"})
         s["ctrl_ts"] = now
-    if not c["paused"]:
-        for volg, sym, price, pchg, ch24, qv, cntg in sorted(found, reverse=True)[:5]:
-            send(f"👀 RADAR: {sym}  {price:g} USDT\nVolum 24h: {qv/1e6:.2f}M USDT, în creștere cu {volg:.0f}% în ultimele ~2h\n"
-                 f"Prețul s-a mișcat doar {pchg:+.1f}% în 2h (24h: {ch24:+.1f}%)" +
-                 ("" if cntg is None else f"\nNumărul de tranzacții: {cntg:+.0f}% în 2h") +
-                 f"\nNu e o promisiune: e doar un semn de interes neobișnuit. Rezultatul se măsoară automat în 24h (/stats).\n"
-                 f"https://www.binance.com/en/trade/{sym}_USDT")
+    if not c["paused"] and found:
+        s["r_sent"] = [t for t in s["r_sent"] if now - t < 3600]
+        room = max(0, int(c["rmax"]) - len(s["r_sent"]))
+        ordered = sorted(found, reverse=True)
+        msgs = []
+        for volg, sym, price, pchg, ch24, qv, cntg in ordered[:room]:
+            msgs.append(f"👀 RADAR: {sym}  {price:g} USDT\nVolum 24h: {qv/1e6:.2f}M USDT, în creștere cu {volg:.0f}% în ultimele ~2h\n"
+                        f"Prețul s-a mișcat doar {pchg:+.1f}% în 2h (24h: {ch24:+.1f}%)" +
+                        ("" if cntg is None else f"\nNumărul de tranzacții: {cntg:+.0f}% în 2h") +
+                        f"\nNu e o promisiune: e doar un semn de interes neobișnuit. Rezultatul se măsoară automat (/stats).\n"
+                        f"https://www.binance.com/en/trade/{sym}_USDT")
+        extra = len(ordered) - len(msgs)
+        if msgs and extra > 0:
+            msgs[-1] += f"\n\n(+{extra} semnale radar în plus nu au fost trimise ca mesaj; sunt măsurate automat)"
+        for m in msgs:
+            send(m); s["r_sent"].append(now)
     return len(found)
 
 
@@ -404,7 +419,7 @@ def weekly_alerts(s, data):
             continue
         s["last_w"][sym] = now; n += 1
         price, qv, ch24, _ = d
-        if now - s["last_p"].get(sym, 0) >= 3 * DAY:
+        if c["paperon"] and now - s["last_p"].get(sym, 0) >= 3 * DAY:
             paper_new(s, sym, price, now, "7d"); s["last_p"][sym] = now
         if not c["paused"] and n <= 8:
             send(f"📅 SĂPTĂMÂNĂ: {sym}  {price:g} USDT\n7 zile: {w:+.0f}%" + (" (peste 150%!)" if w >= 150 else "") +
@@ -412,6 +427,16 @@ def weekly_alerts(s, data):
                  f"Atenție: o parte din mișcare s-a petrecut deja, poate acum câteva zile. Uită-te la grafic înainte să intri.\n"
                  f"https://www.binance.com/en/trade/{sym}_USDT")
     return n
+
+
+def radar_summary(s):
+    def rate(groups):
+        d = [x[1] for x in s["done"] if x[0] in groups]
+        return len(d), (100 * sum(v >= 10 for v in d) / len(d) if d else 0)
+    nr, pr = rate(("radar", "radar_t")); nc, pc = rate(("ctrl",))
+    if nr < 10 or nc < 10:
+        return f"Radar: {nr} cazuri terminate, control: {nc} (încă prea puține pentru concluzii)"
+    return f"Radar vs control (au urcat ≥10% în 24h): radar {pr:.0f}% din {nr} cazuri, control {pc:.0f}% din {nc}"
 
 
 def heartbeat(s):
@@ -423,7 +448,7 @@ def heartbeat(s):
     c = s["cnt"]
     send(f"📊 Raport zilnic: monitorul este activ.\n{run_stats(s)}\n"
          f"Alerte în ultimele 24h: pump {c.get('a', 0)} | 7 zile {c.get('w', 0)} | radar {c.get('r', 0)} | monede noi {c.get('n', 0)}\n"
-         f"Măsurători terminate: radar/control {len(s['done'])} | simulări {len(s['paper_done'])}\n(/status, /stats, /paper pentru detalii)")
+         f"{radar_summary(s)}\nSimulări terminate: {len(s['paper_done'])}\n(/status, /stats, /paper pentru detalii)")
     s["cnt"], s["hb_ts"] = {}, now
 
 
@@ -457,15 +482,17 @@ def main():
     data, source = fetch()
     if data:
         s["runs"].append(time.time()); s["runs"] = s["runs"][-400:]
-        refresh_w7(s, data, source)
+        cfg = s["cfg"]
+        if cfg["w7on"]: refresh_w7(s, data, source)
         n = scan(s, data, source)
-        w = weekly_alerts(s, data)
+        w = weekly_alerts(s, data) if cfg["w7on"] else 0
         r = radar(s, data)
         nw = new_listings(s, data, source)
-        paper(s, data)
+        if cfg["paperon"]: paper(s, data)
+        else: s["paper"] = []                      # simulare oprită: nu ținem cazuri deschise
         for k, v in (("a", n), ("w", w), ("r", r), ("n", nw)):
             s["cnt"][k] = s["cnt"].get(k, 0) + v
-        heartbeat(s)
+        if cfg["report"]: heartbeat(s)
         print(f"{source}: {len(data)} monede, {n} alerte, {w} alerte 7 zile (date 7d: {len(s['w7'])} monede), {r} semnale radar, {nw} monede noi, "
               f"{len(s['track'])} măsurători în curs | {run_stats(s)}")
     else:
